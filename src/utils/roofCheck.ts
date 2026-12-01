@@ -33,8 +33,14 @@ import {
   setPointLock,
   setWallLength,
   validateContour,
+  createProject,
+  defineAddition,
+  defineBay,
   exteriorContour,
+  setRoofZone,
+  wallSegments,
 } from '../model/HouseModel'
+import { buildRoofFromHouse, roofInputFromHouse } from '../model/roofAdapter'
 import { cornerAt, signedArea } from './roof/analyze'
 import {
   applyNodeShifts,
@@ -1011,6 +1017,84 @@ console.log('house plan engine')
     40,
   )
   assert(snap?.kind === 'endpoint' && snap.point.xMm === 0, 'snap finds an endpoint')
+}
+
+console.log('house model 2')
+{
+  const plan = houseFromPixels(
+    'plan',
+    [
+      { x: 0, y: 0 },
+      { x: 400, y: 0 },
+      { x: 400, y: 240 },
+      { x: 0, y: 240 },
+    ],
+    true,
+  )
+  const project = createProject('PR-01', plan)
+  const volume = project.house.volumes[0]
+  assert(volume?.id === 'V-01' && volume.type === 'main' && volume.name === 'Основной объём', 'main volume')
+  assert(volume?.elevationMm === 0 && volume.wallHeightMm === 2700, 'volume height and level')
+  assert(plan.walls.every((wall) => wall.volumeId === 'V-01'), 'walls belong to the volume')
+  assert(plan.referencePoints.length === 0 && plan.axes.length === 0, 'reference points and axes start empty')
+  const segments = wallSegments(plan)
+  assert(segments.length === 4 && segments[0]?.id === 'S-01' && Math.round(segments[0].lengthMm) === 10000, 'wall segments keep wall ids')
+  const input = roofInputFromHouse(plan)
+  const viaModel = buildRoofFromHouse(plan)
+  const direct = input ? buildRoof(input.points, input.settings) : null
+  const ridgeOf = (roof: { skeleton: { kind: string; lengthM: number }[] } | null) =>
+    roof?.skeleton.find((edge) => edge.kind === 'ridge')?.lengthM ?? -1
+  assert(input != null && input.zoneId === 'Z-01' && input.settings.mode === 'hip' && input.settings.pitchDeg === 30, 'adapter reads the main zone')
+  assert(input != null && Math.abs(input.settings.eaveOverhangM - 0.4) < 1e-9, 'zone eave is 400 mm')
+  assert(viaModel != null && direct != null && viaModel.ok && Math.abs(ridgeOf(viaModel) - ridgeOf(direct)) < 1e-9, 'adapter matches buildRoof')
+  assert(viaModel != null && viaModel.members.length === direct?.members.length, 'adapter keeps the member count')
+
+  const bayed = defineBay(plan, {
+    kind: 'rectangular',
+    wallIds: ['W-01'],
+    projectionMm: 1200,
+    widthMm: 2400,
+    depthMm: 1200,
+    pitchDeg: 20,
+  })
+  assert(!('error' in bayed), 'rectangular bay is stored')
+  if (!('error' in bayed)) {
+    const bay = bayed.model.bays[0]
+    const bayZone = bayed.model.roofZones.find((zone) => zone.id === bay?.roofZoneIds[0])
+    assert(bay?.id === 'BAY-01' && bay.type === 'rectangular' && bay.volumeId !== 'V-01', 'bay is its own volume')
+    assert(bayZone?.slopeDeg === 20 && bayZone.volumeId === bay?.volumeId, 'bay keeps its own roof zone')
+    assert(roofRingPx(bayed.model).length === 4, 'bay does not replace the exterior ring')
+    const bayInput = roofInputFromHouse(bayed.model)
+    assert(bayInput?.zoneId === 'Z-01' && bayInput.settings.pitchDeg === 30, 'main zone still drives the solver')
+    assert(bayInput?.settings.bayWalls?.[0] === 0, 'bay wall reaches the solver by id')
+    const polygonal = defineBay(plan, {
+      kind: 'polygonal',
+      wallIds: ['W-02'],
+      projectionMm: 800,
+      widthMm: 1800,
+      depthMm: 800,
+    })
+    assert(!('error' in polygonal) && polygonal.model.bays[0]?.type === 'polygonal', 'polygonal bay is a record')
+  }
+  assert('error' in defineBay(plan, { kind: 'rectangular', wallIds: [], projectionMm: 1, widthMm: 1, depthMm: 1 }), 'bay needs a wall')
+
+  const added = defineAddition(plan, { parentVolumeId: 'V-01', connectionWallIds: ['W-03'], pitchDeg: 15 })
+  assert(!('error' in added), 'addition is stored')
+  if (!('error' in added)) {
+    const addition = added.model.additions[0]
+    assert(addition?.id === 'ADD-01' && addition.parentVolumeId === 'V-01', 'addition names its parent volume')
+    assert(added.model.volumes.some((item) => item.id === addition?.volumeId && item.type === 'addition'), 'addition volume')
+    assert(roofRingPx(added.model).length === 4, 'addition stays off the exterior ring')
+    assert(roofInputFromHouse(added.model)?.zoneId === 'Z-01', 'addition zone does not replace the main roof')
+  }
+
+  const zoned = setRoofZone(plan, 'Z-01', { roofType: 'gable', slopeDeg: 35, gableWallIds: ['W-02'] })
+  const gableInput = roofInputFromHouse(zoned)
+  const gableRoof = buildRoofFromHouse(zoned)
+  assert(gableInput?.settings.mode === 'gable' && gableInput.settings.gableWall === 1 && gableInput.settings.pitchDeg === 35, 'gable zone names a wall id')
+  assert(gableRoof?.modeUsed === 'gable' && gableRoof.ok, 'existing solver builds that gable')
+  const shed = setRoofZone(plan, 'Z-01', { roofType: 'shed' })
+  assert(shed.roofZones[0]?.roofType === 'shed' && roofInputFromHouse(shed)?.settings.mode === 'hip', 'shed stays on the zone until the solver grows')
 }
 
 console.log('all roof checks passed')

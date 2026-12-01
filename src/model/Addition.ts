@@ -1,6 +1,9 @@
-/** Reserved for a later addition volume. It is not sent to the roof solver yet. */
+/** An attached volume. Its own outline is stored later; the host contour stays the roof ring. */
 export type Addition = {
   id: string
-  contourId: string
+  parentVolumeId: string
   volumeId: string
+  contourId: string
+  connectionWallIds: string[]
+  roofZoneIds: string[]
 }

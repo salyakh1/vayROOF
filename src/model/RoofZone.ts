@@ -1,6 +1,11 @@
-export type ZoneRoofType = 'hip' | 'gable'
+export type ZoneRoofType = 'hip' | 'gable' | 'shed' | 'flat' | 'custom'
 
-/** One roof on one volume. The current solver still reads RoofSettings, not this record. */
+export type RidgeDirection = 'auto' | 'horizontal' | 'vertical' | 'custom'
+
+/**
+ * One roof on one volume. slopeDeg is the pitch. The current solver understands hip and gable;
+ * shed, flat and custom stay on the record until the solver grows.
+ */
 export type RoofZone = {
   id: string
   volumeId: string
@@ -9,4 +14,6 @@ export type RoofZone = {
   slopeDeg: number
   eaveMm: number
   gableWallIds: string[]
+  ridgeDirection: RidgeDirection
+  priority: number
 }

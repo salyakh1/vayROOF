@@ -4,24 +4,46 @@ import { validateContour } from '../geometry/constraints'
 import { bearingDeg, pointAt, spanMm } from '../geometry/dimensions'
 import { polygonAreaMm2, ringOrientation, signedAreaMm, type MmPoint } from '../geometry/polygon'
 import type { Addition } from './Addition'
-import type { Bay } from './Bay'
+import type { PlanAxis } from './Axis'
+import type { Bay, BayKind } from './Bay'
 import type { BuildingContour } from './Contour'
 import type { PlanCorner } from './Corner'
 import type { Level } from './Level'
 import type { HousePoint } from './Point'
-import type { RoofZone } from './RoofZone'
-import type { HouseWall, WallFace } from './Wall'
+import type { Project } from './Project'
+import type { ReferencePoint } from './ReferencePoint'
+import type { RidgeDirection, RoofZone, ZoneRoofType } from './RoofZone'
+import type { HouseWall, WallFace, WallSegment } from './Wall'
 
 export { validateContour }
-export type { Addition, Bay, BuildingContour, HousePoint, HouseWall, Level, PlanCorner, RoofZone, WallFace }
+export type {
+  Addition,
+  Bay,
+  BayKind,
+  BuildingContour,
+  HousePoint,
+  HouseWall,
+  Level,
+  PlanAxis,
+  PlanCorner,
+  Project,
+  ReferencePoint,
+  RidgeDirection,
+  RoofZone,
+  WallFace,
+  WallSegment,
+  ZoneRoofType,
+}
 
-export type VolumeKind = 'main' | 'addition' | 'bay'
+export type VolumeKind = 'main' | 'addition' | 'bay' | 'extension'
 
 export type Volume = {
   id: string
+  name: string
   type: VolumeKind
   contourId: string
   levelId: string
+  elevationMm: number
   wallHeightMm: number
 }
 
@@ -35,6 +57,8 @@ export type HouseModel = {
   additions: Addition[]
   levels: Level[]
   roofZones: RoofZone[]
+  referencePoints: ReferencePoint[]
+  axes: PlanAxis[]
 }
 
 const MIN_WALL_MM = 200
@@ -52,7 +76,13 @@ export function createHouse(id: string): HouseModel {
     additions: [],
     levels: [{ id: 'L-01', name: 'Уровень 0', elevationMm: 0 }],
     roofZones: [],
+    referencePoints: [],
+    axes: [],
   }
+}
+
+export function createProject(id: string, house: HouseModel, name = 'vayROOF'): Project {
+  return { id, name, house }
 }
 
 export function createPoint(model: HouseModel, xMm: number, yMm: number): { model: HouseModel; pointId: string } | { model: HouseModel; error: string } {
@@ -84,6 +114,7 @@ export function createWall(
   const wallId = nextId(model.walls, 'W')
   const wall: HouseWall = {
     id: wallId,
+    volumeId: model.volumes.find((volume) => volume.type === 'main')?.id ?? '',
     startPointId,
     endPointId,
     type,
@@ -105,9 +136,18 @@ export function closeContour(model: HouseModel, pointIds: string[]): { model: Ho
   }
   const contourId = nextId(next.contours, 'CT')
   const levelId = next.levels[0]?.id ?? 'L-01'
+  const level = next.levels.find((item) => item.id === levelId)
   const contour: BuildingContour = { id: contourId, pointIds: [...pointIds], closed: true, levelId }
   const volumeId = nextId(next.volumes, 'V')
-  const volume: Volume = { id: volumeId, type: 'main', contourId, levelId, wallHeightMm: 2700 }
+  const volume: Volume = {
+    id: volumeId,
+    name: 'Основной объём',
+    type: 'main',
+    contourId,
+    levelId,
+    elevationMm: level?.elevationMm ?? 0,
+    wallHeightMm: 2700,
+  }
   const zone: RoofZone = {
     id: nextId(next.roofZones, 'Z'),
     volumeId,
@@ -116,9 +156,16 @@ export function closeContour(model: HouseModel, pointIds: string[]): { model: Ho
     slopeDeg: 30,
     eaveMm: 400,
     gableWallIds: [],
+    ridgeDirection: 'auto',
+    priority: 0,
   }
   next = {
     ...next,
+    walls: next.walls.map((wall) =>
+      wall.type === 'exterior' && pointIds.includes(wall.startPointId) && pointIds.includes(wall.endPointId)
+        ? { ...wall, volumeId }
+        : wall,
+    ),
     contours: [...next.contours, contour],
     volumes: [...next.volumes, volume],
     roofZones: [...next.roofZones, zone],
@@ -355,6 +402,182 @@ export function contourFromHouse(model: HouseModel): { id: string; points: Point
   const points = roofRingPx(model)
   if (points.length < 3) return null
   return { id: model.id, points, closed: true }
+}
+
+export function wallSegments(model: HouseModel): WallSegment[] {
+  return model.walls.map((wall) => ({
+    id: wall.id.replace(/^W-/, 'S-'),
+    wallId: wall.id,
+    startPointId: wall.startPointId,
+    endPointId: wall.endPointId,
+    lengthMm: getWallLength(model, wall.id),
+  }))
+}
+
+export function setRoofZone(
+  model: HouseModel,
+  zoneId: string,
+  patch: Partial<Pick<RoofZone, 'roofType' | 'slopeDeg' | 'eaveMm' | 'gableWallIds' | 'ridgeDirection' | 'priority'>>,
+): HouseModel {
+  const zone = model.roofZones.find((item) => item.id === zoneId)
+  if (!zone) return model
+  const slopeDeg = patch.slopeDeg ?? zone.slopeDeg
+  const eaveMm = patch.eaveMm ?? zone.eaveMm
+  const priority = patch.priority ?? zone.priority
+  if (!Number.isFinite(slopeDeg) || slopeDeg < 1 || slopeDeg > 89) return model
+  if (!Number.isFinite(eaveMm) || eaveMm < 0 || eaveMm > 5000) return model
+  if (!Number.isFinite(priority)) return model
+  const gableWallIds = (patch.gableWallIds ?? zone.gableWallIds).filter((id) => model.walls.some((wall) => wall.id === id))
+  return {
+    ...model,
+    roofZones: model.roofZones.map((item) =>
+      item.id === zoneId
+        ? {
+            ...item,
+            roofType: patch.roofType ?? item.roofType,
+            slopeDeg,
+            eaveMm,
+            gableWallIds,
+            ridgeDirection: patch.ridgeDirection ?? item.ridgeDirection,
+            priority,
+          }
+        : item,
+    ),
+  }
+}
+
+export function defineBay(
+  model: HouseModel,
+  spec: {
+    kind: BayKind
+    wallIds: string[]
+    projectionMm: number
+    widthMm: number
+    depthMm: number
+    pitchDeg?: number
+    eaveMm?: number
+  },
+): { model: HouseModel; bayId: string } | { model: HouseModel; error: string } {
+  const host = model.volumes.find((volume) => volume.type === 'main')
+  const contour = exteriorContour(model)
+  if (!host || !contour) return { model, error: 'Сначала нужен основной объём.' }
+  if (spec.wallIds.length === 0 || spec.wallIds.some((id) => !model.walls.some((wall) => wall.id === id))) {
+    return { model, error: 'Эркер должен стоять на существующей стене.' }
+  }
+  if (![spec.projectionMm, spec.widthMm, spec.depthMm].every((value) => Number.isFinite(value) && value > 0)) {
+    return { model, error: 'Размер эркера должен быть больше нуля.' }
+  }
+  const pitch = spec.pitchDeg ?? 30
+  const eave = spec.eaveMm ?? 400
+  if (!Number.isFinite(pitch) || pitch < 1 || pitch > 89 || !Number.isFinite(eave) || eave < 0) {
+    return { model, error: 'Уклон или свес эркера задан неверно.' }
+  }
+  const volumeId = nextId(model.volumes, 'V')
+  const zoneId = nextId(model.roofZones, 'Z')
+  const bayId = nextId(model.bays, 'BAY')
+  const volume: Volume = {
+    id: volumeId,
+    name: 'Эркер',
+    type: 'bay',
+    contourId: contour.id,
+    levelId: host.levelId,
+    elevationMm: host.elevationMm,
+    wallHeightMm: host.wallHeightMm,
+  }
+  const zone: RoofZone = {
+    id: zoneId,
+    volumeId,
+    contourId: contour.id,
+    roofType: 'hip',
+    slopeDeg: pitch,
+    eaveMm: eave,
+    gableWallIds: [],
+    ridgeDirection: 'auto',
+    priority: model.roofZones.length + 1,
+  }
+  const bay: Bay = {
+    id: bayId,
+    type: spec.kind,
+    pointIds: [],
+    wallIds: [...spec.wallIds],
+    volumeId,
+    contourId: contour.id,
+    projectionMm: spec.projectionMm,
+    widthMm: spec.widthMm,
+    depthMm: spec.depthMm,
+    roofZoneIds: [zoneId],
+  }
+  return {
+    model: {
+      ...model,
+      volumes: [...model.volumes, volume],
+      roofZones: [...model.roofZones, zone],
+      bays: [...model.bays, bay],
+    },
+    bayId,
+  }
+}
+
+export function defineAddition(
+  model: HouseModel,
+  spec: {
+    parentVolumeId: string
+    connectionWallIds: string[]
+    pitchDeg?: number
+    eaveMm?: number
+  },
+): { model: HouseModel; additionId: string } | { model: HouseModel; error: string } {
+  const parent = model.volumes.find((volume) => volume.id === spec.parentVolumeId)
+  const contour = exteriorContour(model)
+  if (!parent || !contour) return { model, error: 'Пристройка крепится к существующему объёму.' }
+  if (spec.connectionWallIds.length === 0 || spec.connectionWallIds.some((id) => !model.walls.some((wall) => wall.id === id))) {
+    return { model, error: 'Пристройка должна примыкать к существующей стене.' }
+  }
+  const pitch = spec.pitchDeg ?? 30
+  const eave = spec.eaveMm ?? 400
+  if (!Number.isFinite(pitch) || pitch < 1 || pitch > 89 || !Number.isFinite(eave) || eave < 0) {
+    return { model, error: 'Уклон или свес пристройки задан неверно.' }
+  }
+  const volumeId = nextId(model.volumes, 'V')
+  const zoneId = nextId(model.roofZones, 'Z')
+  const additionId = nextId(model.additions, 'ADD')
+  const volume: Volume = {
+    id: volumeId,
+    name: 'Пристройка',
+    type: 'addition',
+    contourId: contour.id,
+    levelId: parent.levelId,
+    elevationMm: parent.elevationMm,
+    wallHeightMm: parent.wallHeightMm,
+  }
+  const zone: RoofZone = {
+    id: zoneId,
+    volumeId,
+    contourId: contour.id,
+    roofType: 'hip',
+    slopeDeg: pitch,
+    eaveMm: eave,
+    gableWallIds: [],
+    ridgeDirection: 'auto',
+    priority: model.roofZones.length + 1,
+  }
+  const addition: Addition = {
+    id: additionId,
+    parentVolumeId: parent.id,
+    volumeId,
+    contourId: contour.id,
+    connectionWallIds: [...spec.connectionWallIds],
+    roofZoneIds: [zoneId],
+  }
+  return {
+    model: {
+      ...model,
+      volumes: [...model.volumes, volume],
+      roofZones: [...model.roofZones, zone],
+      additions: [...model.additions, addition],
+    },
+    additionId,
+  }
 }
 
 function accept(previous: HouseModel, next: HouseModel): HouseModel {

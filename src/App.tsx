@@ -70,6 +70,7 @@ import {
   type HouseModel,
   type PlanCorner,
 } from './model/HouseModel'
+import { roofInputFromHouse } from './model/roofAdapter'
 import { clampZoom, defaultView, zoomAt } from './utils/view'
 
 let appliedSectionDefaults = false
@@ -231,8 +232,10 @@ export default function App() {
   const roofStage = stage === 'roof' || stage === 'drawing'
   const baseRoof = useMemo(() => {
     if (!roofStage || !framingTarget) return null
-    return buildRoof(framingTarget.points, roofSettings)
-  }, [roofStage, framingTarget, roofSettings])
+    const house = houses.find((item) => item.id === framingTarget.id)
+    const input = house ? roofInputFromHouse(house, roofSettings) : null
+    return buildRoof(input?.points ?? framingTarget.points, input?.settings ?? roofSettings)
+  }, [roofStage, framingTarget, roofSettings, houses])
 
   const tunedRoof = useMemo(
     () => (baseRoof ? applyRidgeTunes(baseRoof, ridgeTunes) : null),
